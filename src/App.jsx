@@ -4,7 +4,8 @@ import axios from 'axios';
 import { ActivityModule, AdminModule, EnquiriesModule, ReportsModule, ReservationsModule, StudentActionSheet, key as makeKey } from './Modules.jsx';
 import { ConfirmModal } from './Modal.jsx';
 
-const defaultApiBase = typeof window !== 'undefined' && window.location.hostname === 'lab-mngt-1.onrender.com' ? 'https://lab-mngt.onrender.com/api' : '/api';
+const isLocalHost = typeof window !== 'undefined' && /^(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname);
+const defaultApiBase = typeof window !== 'undefined' && !isLocalHost ? 'https://lab-mngt.onrender.com/api' : '/api';
 const api = axios.create({ baseURL: import.meta.env.VITE_API_URL || defaultApiBase });
 const seedSeats = [...Array.from({ length: 103 }, (_, i) => ({ number: `A${i + 1}`, hall: 'A', status: 'vacant' })), ...Array.from({ length: 88 }, (_, i) => ({ number: `B${i + 1}`, hall: 'B', status: 'vacant' }))];
 const seed = { seats: seedSeats, students: [], payments: [], settings: { fees: { A: 0, B: 0 }, deposit: 0, libraryName: 'StudySpace Library' } };
