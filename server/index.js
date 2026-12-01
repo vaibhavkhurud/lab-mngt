@@ -2,7 +2,7 @@ require('dotenv').config();
 const express=require('express'),mongoose=require('mongoose'),cors=require('cors'),helmet=require('helmet'),rateLimit=require('express-rate-limit'),bcrypt=require('bcryptjs'),jwt=require('jsonwebtoken'),PDFDocument=require('pdfkit');
 const M=require('./models');
 const Drive=require('./drive');
-const app=express();app.use(helmet());app.use(cors({origin:process.env.CLIENT_ORIGIN||'http://localhost:5173'}));app.use(express.json({limit:'200kb'}));
+const app=express();app.set('trust proxy',1);app.use(helmet());app.use(cors({origin:process.env.CLIENT_ORIGIN||'http://localhost:5173'}));app.use(express.json({limit:'200kb'}));
 const authLimit=rateLimit({windowMs:15*60*1000,limit:10,skipSuccessfulRequests:true,standardHeaders:true,legacyHeaders:false,message:{error:'Too many sign-in attempts. Please wait 15 minutes and try again.'}});
 function auth(req,res,next){try{const token=(req.headers.authorization||'').replace(/^Bearer\s+/,'');const claims=jwt.verify(token,process.env.JWT_SECRET);M.User.findById(claims.id).select('active role name').then(user=>{if(!user||!user.active)return res.status(401).json({error:'Your account is inactive. Sign in with an active account.'});req.user={...claims,role:user.role,name:user.name};next()}).catch(()=>res.status(401).json({error:'Sign in to continue.'}))}catch{return res.status(401).json({error:'Sign in to continue.'})}}
 function allow(...roles){return(req,res,next)=>roles.includes(req.user.role)?next():res.status(403).json({error:'You do not have permission to do that.'})}

@@ -4,7 +4,7 @@ import axios from 'axios';
 import { ActivityModule, AdminModule, EnquiriesModule, ReportsModule, ReservationsModule, StudentActionSheet, key as makeKey } from './Modules.jsx';
 import { ConfirmModal } from './Modal.jsx';
 
-const api = axios.create({ baseURL: '/api' });
+const api = axios.create({ baseURL: import.meta.env.VITE_API_URL || '/api' });
 const seedSeats = [...Array.from({ length: 103 }, (_, i) => ({ number: `A${i + 1}`, hall: 'A', status: 'vacant' })), ...Array.from({ length: 88 }, (_, i) => ({ number: `B${i + 1}`, hall: 'B', status: 'vacant' }))];
 const seed = { seats: seedSeats, students: [], payments: [], settings: { fees: { A: 0, B: 0 }, deposit: 0, libraryName: 'StudySpace Library' } };
 const money = n => `₹${Number(n || 0).toLocaleString('en-IN')}`;
