@@ -11,4 +11,15 @@ const reservationSchema = new Schema({ student:{type:Schema.Types.ObjectId,ref:'
 const settingsSchema = new Schema({ key:{type:String,unique:true,default:'library'},libraryName:{type:String,default:'StudySpace Library'},contactEmail:String,contactPhone:String,hallAFee:{type:Number,default:0},hallBFee:{type:Number,default:0},securityDeposit:{type:Number,default:0},reservationExpiryDays:{type:Number,default:1},receiptPrefix:{type:String,default:'SS'} },{timestamps:true});
 const driveCredentialSchema = new Schema({key:{type:String,unique:true,default:'primary'},refreshToken:{type:String,required:true},accountEmail:String,rootFolderId:String,folders:{type:Schema.Types.Mixed,default:{}},connectedAt:{type:Date,default:Date.now}},{timestamps:true});
 const driveFileSchema = new Schema({payment:{type:Schema.Types.ObjectId,ref:'Payment'},category:{type:String,enum:['payment_receipts','refund_receipts','monthly_reports','database_backups'],required:true},fileId:String,fileName:{type:String,required:true},mimeType:{type:String,required:true,default:'application/pdf'},uploadedAt:Date,uploadKey:{type:String,required:true,unique:true},status:{type:String,enum:['uploaded','failed'],default:'uploaded'},lastError:String},{timestamps:true});
+studentSchema.index({createdAt:-1});
+studentSchema.index({status:1,membershipEnd:1});
+paymentSchema.index({createdAt:-1});
+paymentSchema.index({student:1,createdAt:-1});
+reservationSchema.index({status:1,expiresAt:1});
+reservationSchema.index({createdAt:-1});
+activitySchema.index({user:1,createdAt:-1});
+activitySchema.index({createdAt:-1});
+enquirySchema.index({createdAt:-1});
+membershipSchema.index({student:1,start:-1});
+membershipSchema.index({createdAt:-1});
 module.exports={User:mongoose.model('User',userSchema),Student:mongoose.model('Student',studentSchema),Seat:mongoose.model('Seat',seatSchema),Payment:mongoose.model('Payment',paymentSchema),Activity:mongoose.model('Activity',activitySchema),Enquiry:mongoose.model('Enquiry',enquirySchema),Membership:mongoose.model('Membership',membershipSchema),Reservation:mongoose.model('Reservation',reservationSchema),Settings:mongoose.model('Settings',settingsSchema),DriveCredential:mongoose.model('DriveCredential',driveCredentialSchema),DriveFile:mongoose.model('DriveFile',driveFileSchema)};
