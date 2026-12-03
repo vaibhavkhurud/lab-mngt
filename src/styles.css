@@ -48,3 +48,6 @@ body{background:radial-gradient(circle at 50% -10%,#e4efe8 0%,#f3f6f4 45%)}
 .phone-link,.email-link{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:700;color:var(--green);text-decoration:none;word-break:break-all}
 .phone-link-inline{color:var(--green);font-weight:700;text-decoration:none}
 .phone-link:hover,.phone-link-inline:hover,.email-link:hover{text-decoration:underline}
+.credit-line{margin:16px 0 4px;text-align:center;font-size:12px;color:var(--muted)}
+.credit-line a{color:var(--green);font-weight:700;text-decoration:none}
+.credit-line a:hover{text-decoration:underline}
