@@ -20,7 +20,7 @@ Mobile-first React/Vite app and Express/MongoDB API for study library operations
 1. Copy `.env.example` to `.env` and configure MongoDB, a long JWT secret, and an initial admin password.
 2. Install packages with `npm install`.
 3. Run the API with `npm run server` and the UI with `npm run dev` in separate terminals.
-4. The API initializes the 191 vacant seats and creates the initial admin when `INITIAL_ADMIN_PASSWORD` is set and that username is not already present.
+4. The API initializes the 191 vacant seats and creates the initial admin when `INITIAL_ADMIN_PASSWORD` is set and that username is not already present. If `MASTER_USER_PASSWORD` is set, it also creates the `info@sarvontech.in` master account once; this account has admin access and its actions are omitted from activity history. Keep both passwords in `.env` or your deployment secret manager, never in source control.
 
 The Vite development server proxies `/api` to `http://localhost:4000`.
 
