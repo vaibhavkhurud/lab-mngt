@@ -876,6 +876,7 @@ export default function App() {
           student={selectedStudent}
           settings={data.settings}
           onNotify={notify}
+          onReceipt={openReceipt}
           onClose={() => setSelectedStudent(null)}
           onRefresh={async () => {
             await refreshRecords();

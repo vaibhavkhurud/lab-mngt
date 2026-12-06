@@ -4,6 +4,7 @@ import {
   CalendarDays,
   Check,
   ChevronRight,
+  Download,
   Mail,
   Phone,
   Plus,
@@ -507,6 +508,11 @@ export function ReservationsModule({ api, onChooseSeat, onConvert, onNotify }) {
 }
 
 export function AdminModule({ api, onNotify, isMaster = false }) {
+  const today = new Date();
+  const dateInput = (date) => {
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 10);
+  };
   const [tab, setTab] = useState("Settings"),
     [settings, setSettings] = useState(null),
     [users, setUsers] = useState([]),
@@ -524,7 +530,11 @@ export function AdminModule({ api, onNotify, isMaster = false }) {
     [editUser, setEditUser] = useState(null),
     [resetUser, setResetUser] = useState(null),
     [modalError, setModalError] = useState(""),
-    [modalBusy, setModalBusy] = useState(false);
+    [modalBusy, setModalBusy] = useState(false),
+    [exportFrom, setExportFrom] = useState(dateInput(new Date(today.getFullYear(), today.getMonth(), 1))),
+    [exportTo, setExportTo] = useState(dateInput(today)),
+    [exportBusy, setExportBusy] = useState(false),
+    [exportError, setExportError] = useState("");
   async function load() {
     setError("");
     try {
@@ -638,6 +648,40 @@ export function AdminModule({ api, onNotify, isMaster = false }) {
       setModalBusy(false);
     }
   }
+  async function exportData(e) {
+    e.preventDefault();
+    setExportBusy(true);
+    setExportError("");
+    try {
+      const { data: file } = await api.get("/admin/export", {
+        params: { from: exportFrom, to: exportTo },
+        responseType: "blob",
+      });
+      if (!file.type.includes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+        throw new Error("The backend is serving an older export format. Restart or redeploy the backend, then try again.");
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `study-library-export_${exportFrom}_${exportTo}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      onNotify?.("Library export downloaded.");
+    } catch (e) {
+      let message = e.response?.data?.error || (e.message?.startsWith("The backend is serving") ? e.message : null);
+      if (!message && e.response?.data instanceof Blob) {
+        try {
+          message = JSON.parse(await e.response.data.text()).error;
+        } catch {
+          message = "Could not download the library export.";
+        }
+      }
+      setExportError(message || "Could not download the library export.");
+    } finally {
+      setExportBusy(false);
+    }
+  }
   return (
     <>
       <PageHead
@@ -646,7 +690,7 @@ export function AdminModule({ api, onNotify, isMaster = false }) {
         subtitle="Configure fees, accounts, and operational access."
       />
       <div className="filter-chips admin-tabs">
-        {["Settings", isMaster ? "Users" : "Coordinators"].map((t) => (
+        {["Settings", isMaster ? "Users" : "Coordinators", "Export"].map((t) => (
           <button
             key={t}
             className={tab === t ? "selected" : ""}
@@ -859,6 +903,30 @@ export function AdminModule({ api, onNotify, isMaster = false }) {
               ))}
           </div>
         </>
+      )}
+      {tab === "Export" && (
+        <section className="module-card module-form export-card">
+          <p className="eyebrow">ADMIN DATA EXPORT</p>
+          <h2>Download library workbook</h2>
+          <p className="muted">
+            Choose a date range, then download one Excel-compatible file with student details, the current seat matrix, and payment records.
+          </p>
+          <form className="report-filter" onSubmit={exportData}>
+            <label className="field">
+              From
+              <input type="date" required value={exportFrom} max={exportTo} onChange={(e) => setExportFrom(e.target.value)} />
+            </label>
+            <label className="field">
+              To
+              <input type="date" required value={exportTo} min={exportFrom} onChange={(e) => setExportTo(e.target.value)} />
+            </label>
+            <p className="export-scope">Students admitted and payments recorded in this range are included. Seat matrix shows the current seat status.</p>
+            {exportError && <p className="form-error export-error">{exportError}</p>}
+            <button className="submit-button" disabled={exportBusy}>
+              <Download size={18} /> {exportBusy ? "Preparing workbook…" : "Download all data"}
+            </button>
+          </form>
+        </section>
       )}
       <FormModal
         open={!!editUser}
@@ -1170,11 +1238,19 @@ export function StudentActionSheet({
   onChooseSeat,
   settings,
   onNotify,
+  onReceipt,
 }) {
   const studentKey = student.mongoId || student.id;
   const [history, setHistory] = useState(null),
     [renewHall, setRenewHall] = useState(student.hall),
     [renewSeat, setRenewSeat] = useState(student.seat),
+    [chooseRenewSeat, setChooseRenewSeat] = useState(false),
+    [renewDate, setRenewDate] = useState(() => {
+      const today = new Date();
+      return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+    }),
+    [renewAmount, setRenewAmount] = useState(String(student.hall === "A" ? settings.fees.A : settings.fees.B)),
+    [renewNote, setRenewNote] = useState(""),
     [renewKey] = useState(key),
     [leaveKey] = useState(key),
     [mode, setMode] = useState("profile"),
@@ -1204,14 +1280,27 @@ export function StudentActionSheet({
   }, [studentKey]);
   async function renew() {
     setError("");
-    const fee = renewHall === "A" ? settings.fees.A : settings.fees.B;
+    const hall = chooseRenewSeat ? renewHall : student.hall;
+    const seat = chooseRenewSeat ? renewSeat : student.seat;
+    const fee = Number(renewAmount);
     try {
-      await api.post(
+      const { data: result } = await api.post(
         `/students/${studentKey}/renew`,
-        { fee, hall: renewHall, seat: renewSeat, method, transactionId },
+        { fee, hall, seat, method, transactionId, startDate: renewDate, note: renewNote },
         { headers: { "Idempotency-Key": renewKey } },
       );
       onRefresh();
+      if (result.payment) {
+        onReceipt?.({
+          id: result.payment._id,
+          receipt: result.payment.receiptNumber,
+          name: student.name,
+          amount: result.payment.amount,
+          type: result.payment.type,
+          method: result.payment.method,
+          date: result.payment.createdAt,
+        });
+      }
       onClose();
     } catch (e) {
       const msg = e.response?.data?.error || "Renewal failed.";
@@ -1441,57 +1530,116 @@ export function StudentActionSheet({
           </div>
         )}
         {mode === "payment" && (
-          <div className="module-card module-form">
-            <label className="field">
-              Amount
-              <input
-                required
-                type="number"
-                min="0.01"
-                inputMode="decimal"
-                value={payAmount}
-                onChange={(e) => setPayAmount(e.target.value)}
+          <>
+           
+            <div className="module-card module-form">
+              <h3>Record a payment</h3>
+              <label className="field">
+                Amount
+                <input
+                  required
+                  type="number"
+                  min="0.01"
+                  inputMode="decimal"
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                />
+              </label>
+              <label className="field">
+                Payment purpose
+                <input
+                  value={payPurpose}
+                  onChange={(e) => setPayPurpose(e.target.value)}
+                  maxLength="300"
+                />
+              </label>
+              <PaymentFields
+                method={method}
+                setMethod={setMethod}
+                transactionId={transactionId}
+                setTransactionId={setTransactionId}
               />
-            </label>
-            <label className="field">
-              Payment purpose
-              <input
-                value={payPurpose}
-                onChange={(e) => setPayPurpose(e.target.value)}
-                maxLength="300"
-              />
-            </label>
-            <PaymentFields
-              method={method}
-              setMethod={setMethod}
-              transactionId={transactionId}
-              setTransactionId={setTransactionId}
-            />
-            <button className="submit-button" onClick={recordPayment}>
-              Record payment
-            </button>
-          </div>
+              <button className="submit-button" onClick={recordPayment}>
+                Record payment
+              </button>
+            </div>
+             <section className="module-card student-payment-history">
+              <div className="payment-history-heading">
+                <div>
+                  <h3>Payment receipts</h3>
+                  <small>{history?.payments?.length || 0} recorded payments</small>
+                </div>
+              </div>
+              {history?.payments?.length ? (
+                <div className="student-receipt-list">
+                  {history.payments.map((payment) => (
+                    <article className="student-receipt-row" key={payment._id}>
+                      <div className="student-receipt-info">
+                        <b>{money(payment.amount)} <span>{payment.type}</span></b>
+                        <small>{payment.receiptNumber} · {payment.method} · {new Date(payment.createdAt).toLocaleDateString("en-IN")}</small>
+                      </div>
+                      <button
+                        type="button"
+                        className="small-button"
+                        onClick={() => onReceipt?.({
+                          id: payment._id,
+                          receipt: payment.receiptNumber,
+                          name: student.name,
+                          amount: payment.amount,
+                          type: payment.type,
+                          method: payment.method,
+                          date: payment.createdAt,
+                        })}
+                      >
+                        View receipt
+                      </button>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="empty-state student-payment-empty">
+                  <b>{history ? "No payments recorded" : "Loading payment history…"}</b>
+                  {history && <p>Receipts for this student will appear here.</p>}
+                </div>
+              )}
+            </section>
+          </>
         )}
         {mode === "renew" && (
           <div className="module-card module-form">
             <p>
-              Fee:{" "}
-              {money(renewHall === "A" ? settings.fees.A : settings.fees.B)} ·
+              Suggested fee:{" "}
+              {money((chooseRenewSeat ? renewHall : student.hall) === "A" ? settings.fees.A : settings.fees.B)} ·
               Deposit is not collected again.
             </p>
-            <button
+            <label className="field">
+              Renewal amount
+              <input type="number" min="0" step="0.01" inputMode="decimal" value={renewAmount} onChange={(event) => setRenewAmount(event.target.value)} required />
+            </label>
+            <label className="field">
+              Renewal start date
+              <input type="date" value={renewDate} onChange={(event) => setRenewDate(event.target.value)} required />
+            </label>
+            <label className="renew-seat-option">
+              <input type="checkbox" checked={chooseRenewSeat} onChange={(event) => setChooseRenewSeat(event.target.checked)} />
+              Choose a different seat (otherwise keep Hall {student.hall} · {student.seat})
+            </label>
+            {chooseRenewSeat && <button
               type="button"
               className="seat-picker"
-              onClick={() =>
-                onChooseSeat(renewHall, (s) => {
-                  setRenewHall(s.hall);
-                  setRenewSeat(s.number);
-                })
-              }
+              onClick={() => onChooseSeat(renewHall, (s) => {
+                setRenewHall(s.hall);
+                setRenewSeat(s.number);
+                setRenewAmount(String(s.hall === "A" ? settings.fees.A : settings.fees.B));
+              })}
             >
               Renew in Hall {renewHall} · {renewSeat}
               <Search size={16} />
-            </button>
+            </button>}
+            <label className="field">
+              Receipt note <span className="muted">(optional)</span>
+              <textarea rows="3" maxLength={300} value={renewNote} onChange={(event) => setRenewNote(event.target.value)} placeholder="Add a note to print on the receipt" />
+            </label>
             <PaymentFields
               method={method}
               setMethod={setMethod}

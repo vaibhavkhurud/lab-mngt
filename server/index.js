@@ -695,6 +695,193 @@ app.post(
     res.status(201).json(f);
   }),
 );
+function xmlEscape(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+function spreadsheetCell(value, reference, header = false) {
+  const style = header ? ' s="1"' : "";
+  if (typeof value === "number" && Number.isFinite(value))
+    return `<c r="${reference}"${style}><v>${value}</v></c>`;
+  const text = value instanceof Date ? value.toISOString() : String(value ?? "");
+  return `<c r="${reference}" t="inlineStr"${style}><is><t xml:space="preserve">${xmlEscape(text)}</t></is></c>`;
+}
+function spreadsheetColumn(index) {
+  let name = "";
+  for (let value = index + 1; value > 0; value = Math.floor((value - 1) / 26))
+    name = String.fromCharCode(65 + ((value - 1) % 26)) + name;
+  return name;
+}
+function spreadsheetSheets(name, headers, rows) {
+  const pageSize = 50000;
+  const chunks = [];
+  for (let start = 0; start < rows.length || start === 0; start += pageSize) {
+    const page = rows.slice(start, start + pageSize);
+    const sheetName = chunks.length ? `${name} ${chunks.length + 1}` : name;
+    const xmlRows = [headers, ...page].map((row, rowIndex) =>
+      `<row r="${rowIndex + 1}">${row.map((value, columnIndex) => spreadsheetCell(
+        value,
+        `${spreadsheetColumn(columnIndex)}${rowIndex + 1}`,
+        rowIndex === 0,
+      )).join("")}</row>`,
+    ).join("");
+    chunks.push({
+      name: sheetName,
+      xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData>${xmlRows}</sheetData><autoFilter ref="A1:${spreadsheetColumn(headers.length - 1)}${page.length + 1}"/></worksheet>`,
+    });
+    if (!rows.length) break;
+  }
+  return chunks;
+}
+function zipStore(entries) {
+  const zlib = require("zlib");
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buffer) => {
+    let crc = 0xffffffff;
+    for (const byte of buffer) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+  for (const [name, content] of entries) {
+    const fileName = Buffer.from(name, "utf8");
+    const raw = Buffer.isBuffer(content) ? content : Buffer.from(content, "utf8");
+    const compressed = zlib.deflateRawSync(raw);
+    const crc = crc32(raw);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(fileName.length, 26);
+    localParts.push(local, fileName, compressed);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(fileName.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, fileName);
+    offset += local.length + fileName.length + compressed.length;
+  }
+  const centralDirectory = Buffer.concat(centralParts);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralDirectory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, centralDirectory, end]);
+}
+function makeXlsx(sheets) {
+  const rels = sheets.map((_, index) =>
+    `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`,
+  ).join("");
+  const workbookSheets = sheets.map((sheet, index) =>
+    `<sheet name="${xmlEscape(sheet.name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`,
+  ).join("");
+  const contentTypes = [
+    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>`,
+    `<Default Extension="xml" ContentType="application/xml"/>`,
+    `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`,
+    `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`,
+    ...sheets.map((_, index) => `<Override PartName="/xl/worksheets/sheet${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`),
+  ].join("");
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF185C44"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const files = [
+    ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${contentTypes}</Types>`],
+    ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ["xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${workbookSheets}</sheets></workbook>`],
+    ["xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ["xl/styles.xml", styles],
+    ...sheets.map((sheet, index) => [`xl/worksheets/sheet${index + 1}.xml`, sheet.xml]),
+  ];
+  return zipStore(files);
+}
+app.get(
+  "/api/admin/export",
+  auth,
+  allow("admin"),
+  wrap(async (req, res) => {
+    const { from: fromValue, to: toValue } = req.query;
+    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+    if (!datePattern.test(String(fromValue || "")) || !datePattern.test(String(toValue || "")))
+      return res.status(400).json({ error: "Choose both a valid from and to date." });
+    const from = new Date(`${fromValue}T00:00:00.000+05:30`);
+    const toStart = new Date(`${toValue}T00:00:00.000+05:30`);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(toStart.getTime()) || from > toStart)
+      return res.status(400).json({ error: "Choose a valid date range." });
+    const to = new Date(toStart.getTime() + 24 * 60 * 60 * 1000 - 1);
+    const dateFilter = { $gte: from, $lte: to };
+    const [students, seats, payments] = await Promise.all([
+      M.Student.find({ createdAt: dateFilter }).sort({ createdAt: 1 }).lean(),
+      M.Seat.find()
+        .populate("student", "studentId name mobile")
+        .populate("reservation", "name mobile expiresAt")
+        .sort({ hall: 1, number: 1 })
+        .lean(),
+      M.Payment.find({ createdAt: dateFilter })
+        .populate("student", "studentId name mobile")
+        .populate("reservation", "name mobile")
+        .populate("receivedBy", "name")
+        .sort({ createdAt: 1 })
+        .lean(),
+    ]);
+    const sheets = [
+      ...spreadsheetSheets("Students", [
+        "Student ID", "Full name", "Mobile", "Email", "Address", "Note",
+        "Hall", "Seat", "Status", "Joined at", "Membership start",
+        "Membership end", "Security deposit balance",
+      ], students.map((s) => [
+        s.studentId, s.name, s.mobile, s.email, s.address, s.note, s.hall,
+        s.seat, s.status, s.joinedAt, s.membershipStart, s.membershipEnd,
+        Number(s.depositBalance || 0),
+      ])),
+      ...spreadsheetSheets("Seat Matrix", [
+        "Seat", "Hall", "Status", "Student ID", "Student name",
+        "Student mobile", "Reservation name", "Reservation mobile",
+        "Reserved until",
+      ], seats.map((s) => [
+        s.number, s.hall, s.status, s.student?.studentId, s.student?.name,
+        s.student?.mobile, s.reservation?.name, s.reservation?.mobile,
+        s.reservedUntil,
+      ])),
+      ...spreadsheetSheets("Payments", [
+        "Receipt ID", "Payment date", "Student ID", "Student name",
+        "Mobile", "Hall", "Seat", "Type", "Amount", "Method",
+        "Transaction reference", "Received by", "Delivery status", "Remarks",
+      ], payments.map((p) => [
+        p.receiptNumber, p.createdAt, p.student?.studentId,
+        p.student?.name || p.reservation?.name, p.student?.mobile || p.reservation?.mobile,
+        p.hall, p.seat, p.type, Number(p.amount || 0), p.method,
+        p.transactionId, p.receivedBy?.name, p.deliveryStatus, p.remarks,
+      ])),
+    ];
+    const workbook = makeXlsx(sheets);
+    const filename = `study-library-export_${fromValue}_${toValue}.xlsx`;
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.send(workbook);
+  }),
+);
 app.post(
   "/api/admin/drive/database-backup",
   auth,
@@ -1319,11 +1506,21 @@ app.post(
       seat = req.body.seat || student.seat,
       method = req.body.method,
       transactionId = req.body.transactionId;
-    const settings = await M.Settings.findOne();
-    const fee =
-      req.user.role === "admin"
-        ? Number(req.body.fee)
-        : Number(hall === "A" ? settings?.hallAFee : settings?.hallBFee);
+    let requestedStart;
+    if (req.body.startDate) {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(req.body.startDate));
+      if (!match)
+        return res.status(400).json({ error: "Choose a valid renewal start date." });
+      requestedStart = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+      if (
+        requestedStart.getFullYear() !== Number(match[1]) ||
+        requestedStart.getMonth() !== Number(match[2]) - 1 ||
+        requestedStart.getDate() !== Number(match[3])
+      )
+        return res.status(400).json({ error: "Choose a valid renewal start date." });
+    }
+    const fee = Number(req.body.fee);
+    const note = String(req.body.note || "").trim().slice(0, 300);
     if (!Number.isFinite(fee) || fee < 0 || !validMethod(method, transactionId))
       return res
         .status(400)
@@ -1332,10 +1529,10 @@ app.post(
             "Enter a valid fee and payment method; UPI requires its transaction ID.",
         });
     const previous = await moveStudentSeat(student, hall, seat);
-    const start =
-      student.membershipEnd && new Date(student.membershipEnd) > new Date()
+    const start = requestedStart ||
+      (student.membershipEnd && new Date(student.membershipEnd) > new Date()
         ? new Date(student.membershipEnd)
-        : new Date();
+        : new Date());
     const end = addCalendarMonth(start);
     let membership;
     try {
@@ -1356,6 +1553,7 @@ app.post(
         receivedBy: req.user.id,
         hall,
         seat,
+        remarks: note || undefined,
         idempotencyKey: `renew:${key}`,
       });
       membership.payment = payment._id;
@@ -1897,6 +2095,8 @@ async function makeReceipt(payment, receivedBy) {
       : recipient.note || "";
   const subject = isAdmission
     ? `Welcome to ${libName} · Hall ${hall}, Seat ${seat} (${p.receiptNumber})`
+    : p.type === "membership"
+      ? `Your renewal library receipt ${p.receiptNumber}`
     : `Your library receipt ${p.receiptNumber}`;
   const encouraging =
     "Welcome! Wishing you focused study sessions, steady progress, and great success ahead.";
