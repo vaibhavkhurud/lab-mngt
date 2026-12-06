@@ -1449,6 +1449,7 @@ export function StudentActionSheet({
       }
       if (result.emailStatus === "sent") onNotify?.(`Renewal successful. Receipt emailed to ${student.email}.`);
       else if (result.emailStatus === "failed") onNotify?.("Renewal succeeded, but the receipt email failed. You can retry it from the payment receipt.", "error");
+      else if (result.emailStatus === "queued") onNotify?.(`Renewal successful. Receipt email queued for ${student.email}.`);
       else if (result.emailStatus === "skipped_not_configured") onNotify?.("Renewal succeeded, but email delivery is not configured on the server.", "error");
       else if (result.emailStatus === "pending") onNotify?.("Renewal successful. Receipt email is still pending; you can retry it from the payment receipt.", "error");
       else onNotify?.("Renewal successful. No student email address is saved; the receipt is ready to share.");

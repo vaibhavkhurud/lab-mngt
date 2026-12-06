@@ -13,6 +13,7 @@ import {
   Clock3,
   FileText,
   Home,
+  Loader2,
   Mail,
   Menu,
   Plus,
@@ -48,6 +49,46 @@ const defaultApiBase =
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || defaultApiBase,
 });
+let pendingBlockingRequests = 0;
+function reportRequestLoader(config, completed = false) {
+  const url = String(config?.url || "");
+  if (completed) {
+    if (!config?._hasRequestLoader) return;
+    pendingBlockingRequests = Math.max(0, pendingBlockingRequests - 1);
+    config._hasRequestLoader = false;
+    window.dispatchEvent(new CustomEvent("app:request-loader", {
+      detail: { count: pendingBlockingRequests, message: pendingBlockingRequests ? "Working…" : "" },
+    }));
+    return;
+  }
+  const method = String(config?.method || "get").toLowerCase();
+  const shouldBlock = !["get", "head", "options"].includes(method) ||
+    /\/bootstrap(?:\?|$)|\/reports\/|\/admin\/export/.test(url);
+  if (!shouldBlock) return;
+  config._hasRequestLoader = true;
+  pendingBlockingRequests += 1;
+  const message = /\/renew(?:\?|$)/.test(url) ? "Recording renewal and preparing receipt…" :
+    /\/receipt(?:\?|$)/.test(url) ? "Preparing payment receipt…" :
+    /\/bootstrap(?:\?|$)/.test(url) ? "Loading student and seat records…" :
+    /\/reports\/|\/admin\/export/.test(url) ? "Preparing report…" : "Saving your changes…";
+  window.dispatchEvent(new CustomEvent("app:request-loader", {
+    detail: { count: pendingBlockingRequests, message },
+  }));
+}
+api.interceptors.request.use((config) => {
+  reportRequestLoader(config);
+  return config;
+});
+api.interceptors.response.use(
+  (response) => {
+    reportRequestLoader(response.config, true);
+    return response;
+  },
+  (error) => {
+    reportRequestLoader(error.config, true);
+    return Promise.reject(error);
+  },
+);
 const seedSeats = [
   ...Array.from({ length: 103 }, (_, i) => ({
     number: `A${i + 1}`,
@@ -84,6 +125,7 @@ export default function App() {
     [showAdmission, setShowAdmission] = useState(false),
     [showSeatMap, setShowSeatMap] = useState(false),
     [notice, setNotice] = useState(null),
+    [requestLoader, setRequestLoader] = useState(null),
     [confirmBackup, setConfirmBackup] = useState(false),
     [backupBusy, setBackupBusy] = useState(false),
     [isAdmin, setIsAdmin] = useState(false),
@@ -109,6 +151,13 @@ export default function App() {
   function notify(text, type = "success") {
     setNotice(text ? { text, type } : null);
   }
+  useEffect(() => {
+    const updateLoader = (event) => {
+      setRequestLoader(event.detail.count > 0 ? event.detail : null);
+    };
+    window.addEventListener("app:request-loader", updateLoader);
+    return () => window.removeEventListener("app:request-loader", updateLoader);
+  }, []);
   useEffect(() => {
     let active = true;
     const wakeup = () =>
@@ -899,6 +948,15 @@ export default function App() {
           onEmail={() => emailReceipt(receipt, notify)}
         />
       )}
+      {requestLoader && <div className="request-loader-backdrop" role="status" aria-live="polite" aria-busy="true">
+        <div className="request-loader-card">
+          <span className="request-loader-icon"><Loader2 size={30} className="request-loader-spinner" /></span>
+          <b>{requestLoader.message}</b>
+          <span className="request-loader-dots" aria-hidden="true"><i /><i /><i /></span>
+          <span className="request-loader-track" aria-hidden="true"><i /></span>
+          <small>Please wait a moment. Avoid repeating the action.</small>
+        </div>
+      </div>}
       <ConfirmModal
         open={confirmBackup}
         title="Back up database"
@@ -1517,7 +1575,7 @@ function SeatSheet({ data, initialHall, onChoose, onClose }) {
   );
   return (
     <div
-      className="sheet-backdrop"
+      className="sheet-backdrop seat-map-backdrop"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <section className="sheet seat-sheet">

@@ -1104,10 +1104,13 @@ app.get(
     const [seats, students, settingsDoc, collections, driveCred] =
       await Promise.all([
         M.Seat.find()
-          .populate("student", "studentId name mobile")
-          .populate("reservation", "name mobile expiresAt")
+          .select("number hall status student")
+          .populate("student", "studentId name")
           .lean(),
-        M.Student.find().sort({ createdAt: -1 }).lean(),
+        M.Student.find()
+          .select("studentId name mobile email hall seat status membershipEnd depositBalance createdAt")
+          .sort({ createdAt: -1 })
+          .lean(),
         M.Settings.findOne().lean(),
         isAdmin
           ? M.Payment.aggregate([
@@ -1645,23 +1648,9 @@ app.post(
       student.membershipStart = start;
       student.membershipEnd = end;
       await student.save();
-      let emailStatus = "skipped_no_email";
-      if (student.email) {
-        if (!process.env.BREVO_API_KEY || !process.env.BREVO_FROM_EMAIL) {
-          emailStatus = "skipped_not_configured";
-        } else {
-          try {
-            const mailPayment = await M.Payment.findById(payment._id)
-              .populate("student")
-              .populate("receivedBy", "name");
-            await sendReceiptEmail(mailPayment, req.user.name);
-            emailStatus = "sent";
-          } catch (mailError) {
-            emailStatus = "failed";
-            console.error("Renewal receipt email failed:", mailError.message);
-          }
-        }
-      }
+      const emailStatus = !student.email ? "skipped_no_email" :
+        !process.env.BREVO_API_KEY || !process.env.BREVO_FROM_EMAIL
+          ? "skipped_not_configured" : "queued";
       await log(
         req,
         "renewal",
@@ -1670,6 +1659,18 @@ app.post(
         payment._id,
       );
       res.status(201).json({ student, membership, payment, emailStatus });
+      if (emailStatus === "queued") {
+        setImmediate(async () => {
+          try {
+            const mailPayment = await M.Payment.findById(payment._id)
+              .populate("student")
+              .populate("receivedBy", "name");
+            await sendReceiptEmail(mailPayment, req.user.name);
+          } catch (mailError) {
+            console.error("Renewal receipt email failed:", mailError.message);
+          }
+        });
+      }
     } catch (error) {
       if (membership) {
         membership.status = "cancelled";
@@ -2263,23 +2264,21 @@ app.post(
     const buffer = await makeReceipt(payment, req.user.name);
     const category =
       payment.type === "refund" ? "refund_receipts" : "payment_receipts";
-    try {
-      await Drive.upload({
-        category,
-        fileName: `${payment.receiptNumber}.pdf`,
-        buffer,
-        uploadKey: `receipt:${payment.id}`,
-        payment: payment._id,
-      });
-    } catch (error) {
-      console.error("Receipt Drive upload failed:", error.message);
-    }
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(
       "Content-Disposition",
       `inline; filename="${payment.receiptNumber}.pdf"`,
     );
     res.send(buffer);
+    setImmediate(() => {
+      Drive.upload({
+        category,
+        fileName: `${payment.receiptNumber}.pdf`,
+        buffer,
+        uploadKey: `receipt:${payment.id}`,
+        payment: payment._id,
+      }).catch((error) => console.error("Receipt Drive upload failed:", error.message));
+    });
   }),
 );
 app.post(
