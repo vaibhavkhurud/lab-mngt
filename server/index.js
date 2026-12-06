@@ -103,6 +103,61 @@ function validMethod(method, transactionId) {
   if (!["Cash", "UPI"].includes(method)) return false;
   return method !== "UPI" || Boolean(String(transactionId || "").trim());
 }
+async function nextReceiptNumber(date = new Date()) {
+  const timeZone = "Asia/Kolkata";
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    })
+      .formatToParts(date)
+      .filter((part) => part.type !== "literal")
+      .map(({ type, value }) => [type, value]),
+  );
+  const dateKey = `${parts.year}-${parts.month}-${parts.day}`;
+  let counter;
+  try {
+    counter = await M.ReceiptCounter.findOneAndUpdate(
+      { dateKey },
+      { $inc: { sequence: 1 } },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    );
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    counter = await M.ReceiptCounter.findOneAndUpdate(
+      { dateKey },
+      { $inc: { sequence: 1 } },
+      { new: true },
+    );
+  }
+  const month = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    month: "short",
+  })
+    .format(date)
+    .toUpperCase();
+  return `${month}-${parts.day}-${String(counter.sequence).padStart(2, "0")}`;
+}
+async function nextStudentId() {
+  let counter;
+  try {
+    counter = await M.StudentCounter.findOneAndUpdate(
+      { key: "student_ids" },
+      { $inc: { sequence: 1 } },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    );
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    counter = await M.StudentCounter.findOneAndUpdate(
+      { key: "student_ids" },
+      { $inc: { sequence: 1 } },
+      { new: true },
+    );
+  }
+  return `DA${String(counter.sequence).padStart(2, "0")}`;
+}
 async function createAdmission(
   req,
   body,
@@ -197,11 +252,11 @@ async function createAdmission(
       409,
       "A student with this mobile number is already active.",
     );
-  const count = await M.Student.countDocuments(),
-    start = new Date(),
+  const studentId = await nextStudentId();
+  const start = new Date(),
     end = addCalendarMonth(start);
   const student = await M.Student.create({
-    studentId: `ST${String(count + 1).padStart(5, "0")}-${require("crypto").randomBytes(3).toString("hex").toUpperCase()}`,
+    studentId,
     idempotencyKey: requestKey || undefined,
     name: String(name).trim(),
     mobile,
@@ -258,7 +313,7 @@ async function createAdmission(
       ...(reservation ? [] : [["advance", advance]]),
     ])
       if (Number(amount) > 0) {
-        const receiptNumber = `${config?.receiptPrefix || "SS"}-${Date.now()}-${require("crypto").randomBytes(3).toString("hex").toUpperCase()}`;
+        const receiptNumber = await nextReceiptNumber();
         const payment = await M.Payment.create({
           receiptNumber,
           student: student._id,
@@ -657,6 +712,8 @@ app.post(
       memberships: M.Membership,
       reservations: M.Reservation,
       settings: M.Settings,
+      receiptCounters: M.ReceiptCounter,
+      studentCounters: M.StudentCounter,
       driveFiles: M.DriveFile,
     })) {
       snapshot.collections[key] = await Model.find().lean();
@@ -1092,7 +1149,7 @@ app.post(
     if (!payment) {
       try {
         payment = await M.Payment.create({
-          receiptNumber: `${settings?.receiptPrefix || "SS"}-${Date.now()}-${require("crypto").randomBytes(3).toString("hex").toUpperCase()}`,
+          receiptNumber: await nextReceiptNumber(),
           reservation: reservation._id,
           type: "advance",
           amount: Number(advance),
@@ -1290,7 +1347,7 @@ app.post(
         operationKey: key,
       });
       const payment = await M.Payment.create({
-        receiptNumber: `${settings?.receiptPrefix || "SS"}-${Date.now()}-${require("crypto").randomBytes(3).toString("hex").toUpperCase()}`,
+        receiptNumber: await nextReceiptNumber(),
         student: student._id,
         type: "membership",
         amount: fee,
@@ -1439,7 +1496,7 @@ app.post(
           .json({ error: "Deductions exceed the available security deposit." });
       const settings = await M.Settings.findOne();
       refund = await M.Payment.create({
-        receiptNumber: `${settings?.receiptPrefix || "SS"}-RF-${Date.now()}-${require("crypto").randomBytes(3).toString("hex").toUpperCase()}`,
+        receiptNumber: await nextReceiptNumber(),
         student: student._id,
         type: "refund",
         amount: student.depositBalance - deductionTotal,
@@ -1531,12 +1588,7 @@ app.post(
         });
     const settings = await M.Settings.findOne();
     const payment = await M.Payment.create({
-      receiptNumber:
-        (settings?.receiptPrefix || "SS") +
-        "-" +
-        Date.now() +
-        "-" +
-        require("crypto").randomBytes(3).toString("hex").toUpperCase(),
+      receiptNumber: await nextReceiptNumber(),
       student: student._id,
       type: "other",
       amount,
@@ -1628,51 +1680,173 @@ app.delete(
 async function makeReceipt(payment, receivedBy) {
   const person = payment.student || payment.reservation;
   if (!person) throw httpError(404, "Receipt owner was not found.");
-  const hall = payment.hall || person.hall || "—",
-    seat = payment.seat || person.seat || "—";
-  const depositAmount =
-    payment.type === "deposit"
-      ? Number(payment.amount || 0)
-      : Number(person.depositBalance ?? 0);
-  const noteText =
-    payment.type !== "refund"
-      ? payment.remarks || person.note || ""
-      : person.note || "";
-  const doc = new PDFDocument({ margin: 52 }),
-    parts = [];
+  const settings = (await M.Settings.findOne().lean()) || {};
+  const hall = payment.hall || person.hall || "—";
+  const seat = payment.seat || person.seat || "—";
+  const amount = Number(payment.amount || 0);
+  const depositBalance = Number(person.depositBalance || 0);
+  const typeLabels = {
+    membership: "Monthly membership",
+    deposit: "Security deposit",
+    advance: "Reservation advance",
+    refund: "Security deposit refund",
+    other: "Other payment",
+  };
+  let refundDetails = null;
+  if (payment.type === "refund" && payment.remarks) {
+    try {
+      refundDetails = JSON.parse(payment.remarks);
+    } catch {
+      refundDetails = null;
+    }
+  }
+  const noteText = payment.type === "refund"
+    ? person.note || ""
+    : payment.remarks || person.note || "";
+  const doc = new PDFDocument({ size: "A4", margin: 0 });
+  const parts = [];
   doc.on("data", (part) => parts.push(part));
   const done = new Promise((resolve) =>
     doc.on("end", () => resolve(Buffer.concat(parts))),
   );
-  doc
-    .fontSize(21)
-    .fillColor("#185c44")
-    .text((await M.Settings.findOne())?.libraryName || "StudySpace Library");
-  doc
-    .moveDown(0.5)
-    .fillColor("#222")
-    .fontSize(16)
-    .text(payment.type === "refund" ? "Refund receipt" : "Payment receipt");
-  doc
-    .moveDown()
-    .fontSize(11)
-    .text(`Receipt: ${payment.receiptNumber}`)
-    .text(
-      `Student: ${person.name}${person.studentId ? ` (${person.studentId})` : ""}`,
-    )
-    .text(`Hall / Seat: ${hall} / ${seat}`)
-    .text(`Type: ${payment.type}`)
-    .text(`Amount: INR ${payment.amount.toLocaleString("en-IN")}`)
-    .text(`Security deposit: INR ${depositAmount.toLocaleString("en-IN")}`)
-    .text(`Payment method: ${payment.method}`)
-    .text(`UPI transaction: ${payment.transactionId || "—"}`)
-    .text(`Date: ${payment.createdAt.toLocaleString("en-IN")}`)
-    .text(`Received by: ${receivedBy}`);
-  if (noteText) doc.text(`Note: ${noteText}`);
+  const pageWidth = doc.page.width;
+  const contentX = 42;
+  const contentWidth = pageWidth - contentX * 2;
+  const logoPath = require("path").join(__dirname, "..", "public", "logo.png");
+  const hasLogo = require("fs").existsSync(logoPath);
+  const libraryName = settings.libraryName || "StudySpace Library";
+  const contactLine = [settings.contactPhone, settings.contactEmail]
+    .filter(Boolean)
+    .join("  |  ");
+  const money = (value) => `INR ${Number(value || 0).toLocaleString("en-IN")}`;
+  const rule = (y) => {
+    doc.moveTo(contentX, y).lineTo(pageWidth - contentX, y)
+      .lineWidth(0.7).strokeColor("#DCE6E0").stroke();
+  };
+
+  if (hasLogo) {
+    doc.save();
+    doc.opacity(0.075);
+    doc.image(logoPath, (pageWidth - 300) / 2, 305, { fit: [300, 300] });
+    doc.restore();
+  }
+
+  // Keep the manual receipt's logo, centered library name, and contact header, in color.
+  doc.rect(0, 0, pageWidth, 145).fill("#123F36");
+  doc.rect(0, 140, pageWidth, 5).fill("#EF7625");
+  doc.roundedRect(contentX, 28, 86, 86, 14).fill("#FFFFFF");
+  if (hasLogo) doc.image(logoPath, contentX + 5, 33, { fit: [76, 76] });
+  doc.font("Helvetica-Bold").fontSize(20).fillColor("#FFFFFF");
+  doc.text(libraryName, 145, 35, { width: 280, lineBreak: false });
+  doc.font("Helvetica").fontSize(8.5).fillColor("#D8E8E1");
+  doc.text("LIBRARY MEMBERSHIP & PAYMENTS", 146, 64, { characterSpacing: 1.2 });
+  if (contactLine) doc.text(contactLine, 146, 84, { width: 285, lineBreak: false });
+  doc.roundedRect(pageWidth - 145, 47, 103, 37, 10).fill("#FFFFFF");
+  doc.font("Helvetica-Bold").fontSize(9).fillColor("#185C44");
+  doc.text(payment.type === "refund" ? "REFUND RECEIPT" : "PAYMENT RECEIPT", pageWidth - 139, 61, { width: 91, align: "center" });
+
+  doc.font("Helvetica-Bold").fontSize(8).fillColor("#73847B");
+  doc.text("RECEIPT NUMBER", contentX, 169);
+  doc.fontSize(16).fillColor("#183D32");
+  doc.text(payment.receiptNumber, contentX, 183);
+  doc.font("Helvetica-Bold").fontSize(8).fillColor("#73847B");
+  doc.text("ISSUED", pageWidth - contentX - 150, 169, { width: 150, align: "right" });
+  doc.font("Helvetica-Bold").fontSize(11).fillColor("#263D34");
+  doc.text(new Date(payment.createdAt).toLocaleString("en-IN", {
+    dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata",
+  }), pageWidth - contentX - 185, 184, { width: 185, align: "right" });
+
+  doc.roundedRect(contentX, 221, contentWidth, 112, 12)
+    .fillAndStroke("#F3F8F5", "#DFE9E3");
+  doc.font("Helvetica-Bold").fontSize(8).fillColor("#73847B")
+    .text("RECEIVED FROM", contentX + 16, 237);
+  doc.font("Helvetica-Bold").fontSize(17).fillColor("#183D32");
+  doc.text(person.name || "Library customer", contentX + 16, 253, {
+    width: 300, lineBreak: false,
+  });
+  doc.font("Helvetica").fontSize(9.5).fillColor("#52645B");
+  const studentLine = [
+    person.studentId ? `Student ID: ${person.studentId}` : null,
+    person.mobile ? `Mobile: ${person.mobile}` : null,
+  ].filter(Boolean).join("   |   ");
+  doc.text(studentLine || "Reservation customer", contentX + 16, 281, {
+    width: 315, lineBreak: false,
+  });
+  doc.roundedRect(pageWidth - contentX - 143, 241, 127, 70, 10).fill("#FFFFFF");
+  doc.font("Helvetica-Bold").fontSize(8).fillColor("#73847B")
+    .text("HALL  /  SEAT", pageWidth - contentX - 133, 253, { width: 107, align: "center" });
+  doc.font("Helvetica-Bold").fontSize(15).fillColor("#185C44")
+    .text(`${hall}  /  ${seat}`, pageWidth - contentX - 133, 272, { width: 107, align: "center" });
+
+  doc.font("Helvetica-Bold").fontSize(10).fillColor("#183D32")
+    .text("PAYMENT DETAILS", contentX, 356);
+  rule(376);
+  const detailRows = [
+    ["Payment for", typeLabels[payment.type] || "Library payment"],
+    ["Payment method", payment.method || "—"],
+    ["Transaction reference", payment.transactionId || "Not applicable"],
+    ["Received by", receivedBy || "Library staff"],
+    ["Security deposit balance", money(depositBalance)],
+  ];
+  let rowY = 391;
+  for (const [label, value] of detailRows) {
+    doc.font("Helvetica").fontSize(9.5).fillColor("#718078")
+      .text(label, contentX + 2, rowY, { width: 190 });
+    doc.font("Helvetica-Bold").fontSize(9.5).fillColor("#263D34")
+      .text(value, contentX + 205, rowY, { width: contentWidth - 207, align: "right" });
+    rowY += 34;
+    rule(rowY - 12);
+  }
+
+  if (refundDetails) {
+    rowY += 5;
+    doc.font("Helvetica-Bold").fontSize(9).fillColor("#183D32")
+      .text("REFUND BREAKDOWN", contentX, rowY);
+    rowY += 19;
+    const refundRows = [
+      ["Deposit before settlement", money(refundDetails.deposit)],
+      ["Pending fees", money(refundDetails.pendingFee)],
+      ...(refundDetails.deductions || []).slice(0, 4).map((item) => [
+        item.reason || "Deduction", money(item.amount),
+      ]),
+    ];
+    for (const [label, value] of refundRows) {
+      doc.font("Helvetica").fontSize(9).fillColor("#718078")
+        .text(label, contentX + 2, rowY, { width: 260 });
+      doc.font("Helvetica-Bold").fontSize(9).fillColor("#263D34")
+        .text(value, pageWidth - contentX - 150, rowY, { width: 148, align: "right" });
+      rowY += 21;
+    }
+  }
+
+  const amountY = Math.max(rowY + 13, 590);
+  doc.roundedRect(contentX, amountY, contentWidth, 82, 13).fill("#EAF4EE");
+  doc.font("Helvetica-Bold").fontSize(9).fillColor("#557263")
+    .text(payment.type === "refund" ? "REFUND AMOUNT" : "AMOUNT PAID", contentX + 17, amountY + 16);
+  doc.font("Helvetica-Bold").fontSize(25)
+    .fillColor(payment.type === "refund" ? "#B65346" : "#185C44")
+    .text(money(amount), contentX + 17, amountY + 34);
+  doc.roundedRect(pageWidth - contentX - 94, amountY + 25, 76, 29, 14)
+    .fill(payment.type === "refund" ? "#FCEBE8" : "#D6EBDD");
+  doc.font("Helvetica-Bold").fontSize(8)
+    .fillColor(payment.type === "refund" ? "#A9483D" : "#216A4B")
+    .text(payment.type === "refund" ? "REFUNDED" : "RECEIVED", pageWidth - contentX - 90, amountY + 36, { width: 68, align: "center" });
+
+  if (noteText) {
+    const noteY = amountY + 101;
+    doc.font("Helvetica-Bold").fontSize(8).fillColor("#73847B").text("NOTE", contentX, noteY);
+    doc.font("Helvetica").fontSize(9).fillColor("#52645B")
+      .text(String(noteText).slice(0, 500), contentX, noteY + 14, {
+        width: contentWidth, height: 46, ellipsis: true,
+      });
+  }
+  doc.font("Helvetica").fontSize(8).fillColor("#7D8A83")
+    .text("Thank you for choosing us. Please keep this receipt for your records.", contentX, 780, { width: contentWidth, align: "center" });
+  doc.font("Helvetica-Bold").fontSize(8).fillColor("#185C44")
+    .text(libraryName, contentX, 796, { width: contentWidth, align: "center" });
   doc.end();
   return done;
-}
-async function sendReceiptEmail(
+}async function sendReceiptEmail(
   p,
   senderName,
   { isAdmission = false, payments = [] } = {},
@@ -1860,7 +2034,6 @@ app.put(
       "hallBFee",
       "securityDeposit",
       "reservationExpiryDays",
-      "receiptPrefix",
     ];
     const next = {};
     for (const key of allowed)
@@ -2218,6 +2391,16 @@ mongoose
           });
         }
       if (seatOps.length) await M.Seat.bulkWrite(seatOps, { ordered: false });
+    }
+    const existingStudentCount = await M.Student.countDocuments();
+    try {
+      await M.StudentCounter.updateOne(
+        { key: "student_ids" },
+        { $setOnInsert: { sequence: existingStudentCount } },
+        { upsert: true },
+      );
+    } catch (error) {
+      if (error.code !== 11000) throw error;
     }
     if (
       process.env.MASTER_USER_PASSWORD &&

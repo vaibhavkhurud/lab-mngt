@@ -719,16 +719,6 @@ export function AdminModule({ api, onNotify, isMaster = false }) {
                 }
               />
             </label>
-            <label className="field">
-              Receipt prefix
-              <input
-                maxLength="12"
-                value={settings.receiptPrefix || "SS"}
-                onChange={(e) =>
-                  setSettings({ ...settings, receiptPrefix: e.target.value })
-                }
-              />
-            </label>
           </div>
           <Message error={error} success={success} />
           <button className="submit-button">

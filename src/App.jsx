@@ -7,7 +7,6 @@ import {
   ArrowUpRight,
   Armchair,
   Bell,
-  BookOpen,
   Check,
   ChevronDown,
   CircleHelp,
@@ -69,7 +68,7 @@ const seed = {
   settings: {
     fees: { A: 0, B: 0 },
     deposit: 0,
-    libraryName: "StudySpace Library",
+    libraryName: "Drona Abhyasika Shakha 2",
   },
 };
 const money = (n) => `₹${Number(n || 0).toLocaleString("en-IN")}`;
@@ -338,11 +337,11 @@ export default function App() {
             setPage("Home");
           }}
         >
-          <span className="brand-icon">
-            <BookOpen size={18} />
+          <span className="brand-icon brand-logo">
+            <img src="/logo.png" alt="SarvonTech" />
           </span>
           <span>
-            StudySpace<span className="brand-sub">LIBRARY PORTAL</span>
+            Drona Abhyasika 2<span className="brand-sub">LIBRARY PORTAL</span>
           </span>
         </a>
         <button className="icon-button notification" aria-label="Notifications">
@@ -1020,8 +1019,8 @@ function LoginScreen({ busy, serverState, notice, onLogin }) {
   return (
     <div className="login-wrap">
       <div className="login-card">
-        <div className="brand-icon login-mark">
-          <BookOpen size={20} />
+        <div className="brand-icon brand-logo login-mark">
+          <img src="/logo.png" alt="SarvonTech" />
         </div>
         <p className="eyebrow">STUDY LIBRARY PORTAL</p>
         <h1>Welcome back</h1>

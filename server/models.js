@@ -169,6 +169,20 @@ const settingsSchema = new Schema(
   },
   { timestamps: true },
 );
+const receiptCounterSchema = new Schema(
+  {
+    dateKey: { type: String, required: true, unique: true },
+    sequence: { type: Number, required: true, default: 0 },
+  },
+  { timestamps: true },
+);
+const studentCounterSchema = new Schema(
+  {
+    key: { type: String, required: true, unique: true },
+    sequence: { type: Number, required: true, default: 0 },
+  },
+  { timestamps: true },
+);
 const driveCredentialSchema = new Schema(
   {
     key: { type: String, unique: true, default: "primary" },
@@ -224,6 +238,8 @@ module.exports = {
   Membership: mongoose.model("Membership", membershipSchema),
   Reservation: mongoose.model("Reservation", reservationSchema),
   Settings: mongoose.model("Settings", settingsSchema),
+  ReceiptCounter: mongoose.model("ReceiptCounter", receiptCounterSchema),
+  StudentCounter: mongoose.model("StudentCounter", studentCounterSchema),
   DriveCredential: mongoose.model("DriveCredential", driveCredentialSchema),
   DriveFile: mongoose.model("DriveFile", driveFileSchema),
 };
