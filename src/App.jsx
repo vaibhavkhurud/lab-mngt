@@ -215,12 +215,15 @@ export default function App() {
     vacant = data.seats.length - occupied - reserved;
   const students = data.students.filter((s) => s.status === "active");
   const filteredStudents = useMemo(
-    () =>
-      data.students.filter((s) =>
-        `${s.name} ${s.mobile} ${s.id}`
+    () => {
+      const needle = query.toLowerCase().replace(/[\s-]/g, "");
+      return data.students.filter((s) =>
+        `${s.name} ${s.mobile} ${s.id} ${s.hall} ${s.seat} ${s.hall}${s.seat}`
           .toLowerCase()
-          .includes(query.toLowerCase()),
-      ),
+          .replace(/[\s-]/g, "")
+          .includes(needle),
+      );
+    },
     [data.students, query],
   );
   async function openReceipt(payment) {
@@ -590,7 +593,7 @@ export default function App() {
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search name, mobile or ID"
+                placeholder="Search name, mobile, ID or seat no."
               />
               <span>⌕</span>
             </label>

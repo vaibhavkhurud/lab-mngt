@@ -883,6 +883,88 @@ app.get(
   }),
 );
 app.post(
+  "/api/admin/students/import",
+  auth,
+  allow("admin"),
+  wrap(async (req, res) => {
+    if (!req.user.isMaster)
+      return res.status(403).json({ error: "Only the master account can import students." });
+    const rows = req.body?.students;
+    if (!Array.isArray(rows) || !rows.length)
+      return res.status(400).json({ error: "Upload a CSV with student rows." });
+    if (rows.length > 500)
+      return res.status(400).json({ error: "Import up to 500 students per file." });
+    const imported = [], errors = [], seenMobiles = new Set();
+    const parseDate = (value) => {
+      if (!value) return null;
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim());
+      if (!match) return undefined;
+      const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+      return date.getFullYear() === Number(match[1]) &&
+        date.getMonth() === Number(match[2]) - 1 &&
+        date.getDate() === Number(match[3]) ? date : undefined;
+    };
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index] || {};
+      const rowNumber = index + 2;
+      const name = String(row.name || "").trim();
+      const mobile = String(row.mobile || "").trim();
+      const hall = String(row.hall || "").trim().toUpperCase();
+      const seat = String(row.seat || "").trim().toUpperCase();
+      const email = String(row.email || "").trim().toLowerCase();
+      const address = String(row.address || "").trim();
+      const note = String(row.note || "").trim();
+      const depositBalance = row.depositBalance === "" || row.depositBalance == null
+        ? 0 : Number(row.depositBalance);
+      const start = row.membershipStart ? parseDate(row.membershipStart) : new Date();
+      const end = row.membershipEnd ? parseDate(row.membershipEnd) : (start ? addCalendarMonth(start) : undefined);
+      let reason = "";
+      if (!name || name.length > 120) reason = "Enter a name up to 120 characters.";
+      else if (!/^\d{10}$/.test(mobile)) reason = "Enter a valid 10-digit mobile number.";
+      else if (seenMobiles.has(mobile) || await M.Student.exists({ mobile, status: "active" })) reason = "This mobile number is already assigned to an active student.";
+      else if (!email && row.email) reason = "Enter a valid email address.";
+      else if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) reason = "Enter a valid email address.";
+      else if (address.length > 300) reason = "Address must be 300 characters or fewer.";
+      else if (note.length > 500) reason = "Note must be 500 characters or fewer.";
+      else if (!["A", "B"].includes(hall) || !/^([AB])\d+$/.test(seat) || seat[0] !== hall) reason = "Choose a valid seat in the selected hall.";
+      else if (!Number.isFinite(depositBalance) || depositBalance < 0) reason = "Deposit balance must be zero or greater.";
+      else if (start === undefined || end === undefined || (end && start && end <= start)) reason = "Use valid YYYY-MM-DD membership dates with end after start.";
+      if (reason) {
+        errors.push({ row: rowNumber, name, error: reason });
+        continue;
+      }
+      seenMobiles.add(mobile);
+      let student, membership, claimedSeat;
+      try {
+        student = await M.Student.create({
+          studentId: await nextStudentId(), name, mobile,
+          email: email || undefined, address: address || undefined,
+          note: note || undefined, hall, seat, status: "active",
+          joinedAt: start, membershipStart: start, membershipEnd: end,
+          depositBalance,
+        });
+        claimedSeat = await M.Seat.findOneAndUpdate(
+          { number: seat, hall, status: "vacant" },
+          { $set: { status: "occupied", student: student._id }, $unset: { reservation: 1, reservedUntil: 1 } },
+          { new: true },
+        );
+        if (!claimedSeat) throw httpError(409, "Seat is not vacant in the seat matrix.");
+        membership = await M.Membership.create({ student: student._id, start, end, fee: 0 });
+        imported.push({ row: rowNumber, studentId: student.studentId, name: student.name });
+      } catch (error) {
+        if (membership) await M.Membership.deleteOne({ _id: membership._id }).catch(() => {});
+        if (claimedSeat) await M.Seat.updateOne(
+          { _id: claimedSeat._id, student: student._id },
+          { $set: { status: "vacant" }, $unset: { student: 1 } },
+        ).catch(() => {});
+        if (student) await M.Student.deleteOne({ _id: student._id }).catch(() => {});
+        errors.push({ row: rowNumber, name, error: error.status === 409 ? error.message : "Could not save this student. Check the row and try again." });
+      }
+    }
+    res.status(200).json({ imported: imported.length, students: imported, errors });
+  }),
+);
+app.post(
   "/api/admin/drive/database-backup",
   auth,
   allow("admin"),
@@ -1499,6 +1581,8 @@ app.post(
         student,
         membership: existing,
         payment: existing.payment,
+        emailStatus: existing.payment?.deliveryStatus?.toLowerCase() ||
+          (student.email ? "skipped_not_configured" : "skipped_no_email"),
         replayed: true,
       });
     }
@@ -1561,6 +1645,23 @@ app.post(
       student.membershipStart = start;
       student.membershipEnd = end;
       await student.save();
+      let emailStatus = "skipped_no_email";
+      if (student.email) {
+        if (!process.env.BREVO_API_KEY || !process.env.BREVO_FROM_EMAIL) {
+          emailStatus = "skipped_not_configured";
+        } else {
+          try {
+            const mailPayment = await M.Payment.findById(payment._id)
+              .populate("student")
+              .populate("receivedBy", "name");
+            await sendReceiptEmail(mailPayment, req.user.name);
+            emailStatus = "sent";
+          } catch (mailError) {
+            emailStatus = "failed";
+            console.error("Renewal receipt email failed:", mailError.message);
+          }
+        }
+      }
       await log(
         req,
         "renewal",
@@ -1568,7 +1669,7 @@ app.post(
         student._id,
         payment._id,
       );
-      res.status(201).json({ student, membership, payment });
+      res.status(201).json({ student, membership, payment, emailStatus });
     } catch (error) {
       if (membership) {
         membership.status = "cancelled";

@@ -51,6 +51,34 @@ function Message({ error, success }) {
     </p>
   );
 }
+function parseStudentCsv(text) {
+  const rows = [];
+  let row = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i += 1; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") { row.push(cell.trim()); cell = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i += 1;
+      row.push(cell.trim());
+      if (row.some((value) => value)) rows.push(row);
+      row = []; cell = "";
+    } else cell += ch;
+  }
+  row.push(cell.trim());
+  if (row.some((value) => value)) rows.push(row);
+  if (!rows.length) throw new Error("The CSV file is empty.");
+  const headers = rows.shift().map((header) => header.replace(/^\uFEFF/, "").trim().toLowerCase());
+  const required = ["name", "mobile", "hall", "seat"];
+  const missing = required.filter((header) => !headers.includes(header));
+  if (missing.length) throw new Error(`Missing required columns: ${missing.join(", ")}.`);
+  if (headers.length !== new Set(headers).size) throw new Error("The CSV has duplicate column names.");
+  return rows.map((values) => Object.fromEntries(headers.map((header, index) => [header, values[index] || ""])));
+}
 
 export function EnquiriesModule({ api, onConvert, onNotify }) {
   const [rows, setRows] = useState([]),
@@ -534,7 +562,12 @@ export function AdminModule({ api, onNotify, isMaster = false }) {
     [exportFrom, setExportFrom] = useState(dateInput(new Date(today.getFullYear(), today.getMonth(), 1))),
     [exportTo, setExportTo] = useState(dateInput(today)),
     [exportBusy, setExportBusy] = useState(false),
-    [exportError, setExportError] = useState("");
+    [exportError, setExportError] = useState(""),
+    [importRows, setImportRows] = useState([]),
+    [importFile, setImportFile] = useState(""),
+    [importBusy, setImportBusy] = useState(false),
+    [importError, setImportError] = useState(""),
+    [importResult, setImportResult] = useState(null);
   async function load() {
     setError("");
     try {
@@ -682,6 +715,53 @@ export function AdminModule({ api, onNotify, isMaster = false }) {
       setExportBusy(false);
     }
   }
+  async function readImportFile(event) {
+    const file = event.target.files?.[0];
+    setImportRows([]);
+    setImportResult(null);
+    setImportError("");
+    setImportFile(file?.name || "");
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+      setImportError("Choose a CSV file. Download the template if needed.");
+      return;
+    }
+    try {
+      const rows = parseStudentCsv(await file.text());
+      if (rows.length > 500) throw new Error("Import up to 500 students per file.");
+      setImportRows(rows);
+    } catch (e) {
+      setImportError(e.message || "Could not read this CSV file.");
+    }
+  }
+  function downloadImportTemplate() {
+    const csv = "name,mobile,email,address,note,hall,seat,membershipStart,membershipEnd,depositBalance\n" +
+      "Asha Patil,9876543210,asha@example.com,,Legacy student,A,A01,2026-01-10,2026-02-10,0\n";
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "student-import-template.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+  async function importStudents(e) {
+    e.preventDefault();
+    if (!isMaster || !importRows.length) return;
+    setImportBusy(true);
+    setImportError("");
+    setImportResult(null);
+    try {
+      const { data } = await api.post("/admin/students/import", { students: importRows });
+      setImportResult(data);
+      setImportRows([]);
+      setImportFile("");
+      onNotify?.(`Imported ${data.imported} students without creating payment receipts.`);
+    } catch (e) {
+      setImportError(e.response?.data?.error || "Could not import students.");
+    } finally {
+      setImportBusy(false);
+    }
+  }
   return (
     <>
       <PageHead
@@ -690,7 +770,7 @@ export function AdminModule({ api, onNotify, isMaster = false }) {
         subtitle="Configure fees, accounts, and operational access."
       />
       <div className="filter-chips admin-tabs">
-        {["Settings", isMaster ? "Users" : "Coordinators", "Export"].map((t) => (
+        {["Settings", isMaster ? "Users" : "Coordinators", "Export", ...(isMaster ? ["Import Students"] : [])].map((t) => (
           <button
             key={t}
             className={tab === t ? "selected" : ""}
@@ -926,6 +1006,36 @@ export function AdminModule({ api, onNotify, isMaster = false }) {
               <Download size={18} /> {exportBusy ? "Preparing workbook…" : "Download all data"}
             </button>
           </form>
+        </section>
+      )}
+      {isMaster && tab === "Import Students" && (
+        <section className="module-card module-form export-card">
+          <p className="eyebrow">MASTER ONLY</p>
+          <h2>Import existing students</h2>
+          <p className="muted">Upload a CSV with student details and seat assignments. Imported students get generated student IDs and membership records; no payments or receipts are created or emailed.</p>
+          <div className="filter-chips">
+            <button type="button" onClick={downloadImportTemplate}><Download size={15} /> Download CSV template</button>
+          </div>
+          <form className="report-filter" onSubmit={importStudents}>
+            <label className="field module-wide">
+              Student CSV file
+              <input type="file" accept=".csv,text/csv" onChange={readImportFile} />
+            </label>
+            {importFile && <p className="export-scope">{importFile}{importRows.length ? ` · ${importRows.length} students ready` : ""}</p>}
+            {importRows.length > 0 && <div className="import-preview"><b>Preview</b><ul>{importRows.slice(0, 5).map((row, index) => <li key={`${row.mobile}-${index}`}>{row.name || "Unnamed"} · {row.mobile || "No mobile"} · Hall {row.hall || "?"}, Seat {row.seat || "?"}</li>)}</ul>{importRows.length > 5 && <small>Showing first 5 of {importRows.length} rows.</small>}</div>}
+            <p className="export-scope">Required columns: name, mobile, hall, seat. Optional: email, address, note, membershipStart, membershipEnd, depositBalance. Use YYYY-MM-DD dates. The seat must be vacant in the seat matrix.</p>
+            {importError && <p className="form-error export-error">{importError}</p>}
+            <button className="submit-button" disabled={importBusy || !importRows.length}>
+              {importBusy ? "Importing students…" : `Import ${importRows.length || "students"} without receipts`}
+            </button>
+          </form>
+          {importResult && <div className="import-result">
+            <b>{importResult.imported} imported</b>
+            {importResult.errors?.length > 0 && <>
+              <p>{importResult.errors.length} rows need correction:</p>
+              <ul>{importResult.errors.map((item) => <li key={`${item.row}-${item.error}`}>Row {item.row}{item.name ? ` · ${item.name}` : ""}: {item.error}</li>)}</ul>
+            </>}
+          </div>}
         </section>
       )}
       <FormModal
@@ -1291,7 +1401,7 @@ export function StudentActionSheet({
       );
       onRefresh();
       if (result.payment) {
-        onReceipt?.({
+        await onReceipt?.({
           id: result.payment._id,
           receipt: result.payment.receiptNumber,
           name: student.name,
@@ -1301,6 +1411,11 @@ export function StudentActionSheet({
           date: result.payment.createdAt,
         });
       }
+      if (result.emailStatus === "sent") onNotify?.(`Renewal successful. Receipt emailed to ${student.email}.`);
+      else if (result.emailStatus === "failed") onNotify?.("Renewal succeeded, but the receipt email failed. You can retry it from the payment receipt.", "error");
+      else if (result.emailStatus === "skipped_not_configured") onNotify?.("Renewal succeeded, but email delivery is not configured on the server.", "error");
+      else if (result.emailStatus === "pending") onNotify?.("Renewal successful. Receipt email is still pending; you can retry it from the payment receipt.", "error");
+      else onNotify?.("Renewal successful. No student email address is saved; the receipt is ready to share.");
       onClose();
     } catch (e) {
       const msg = e.response?.data?.error || "Renewal failed.";
