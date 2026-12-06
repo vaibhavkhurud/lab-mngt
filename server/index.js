@@ -1107,7 +1107,7 @@ app.get(
           .populate("student", "studentId name mobile")
           .populate("reservation", "name mobile expiresAt")
           .lean(),
-        M.Student.find().sort({ createdAt: -1 }).limit(100).lean(),
+        M.Student.find().sort({ createdAt: -1 }).lean(),
         M.Settings.findOne().lean(),
         isAdmin
           ? M.Payment.aggregate([
