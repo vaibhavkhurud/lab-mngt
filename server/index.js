@@ -2316,6 +2316,31 @@ app.get(
     );
   }),
 );
+app.delete(
+  "/api/activities",
+  auth,
+  allow("admin"),
+  wrap(async (req, res) => {
+    if (!req.user.isMaster)
+      return res.status(403).json({ error: "Only the master account can delete activity logs." });
+    const result = await M.Activity.deleteMany({});
+    res.json({ deleted: result.deletedCount || 0 });
+  }),
+);
+app.delete(
+  "/api/activities/:id",
+  auth,
+  allow("admin"),
+  wrap(async (req, res) => {
+    if (!req.user.isMaster)
+      return res.status(403).json({ error: "Only the master account can delete activity logs." });
+    if (!mongoose.isValidObjectId(req.params.id))
+      return res.status(400).json({ error: "Invalid activity log ID." });
+    const result = await M.Activity.deleteOne({ _id: req.params.id });
+    if (!result.deletedCount) return res.status(404).json({ error: "Activity log not found." });
+    res.json({ deleted: 1 });
+  }),
+);
 app.get(
   "/api/settings",
   auth,

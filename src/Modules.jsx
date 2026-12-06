@@ -1295,9 +1295,33 @@ function Stat({ label, value }) {
   );
 }
 
-export function ActivityModule({ api }) {
+export function ActivityModule({ api, isMaster = false, onNotify }) {
   const [rows, setRows] = useState([]),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [deleteTarget, setDeleteTarget] = useState(null),
+    [deleteBusy, setDeleteBusy] = useState(false);
+  async function removeActivity() {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    try {
+      if (deleteTarget === "all") {
+        const { data } = await api.delete("/activities");
+        setRows([]);
+        onNotify?.(`${data.deleted} activity logs deleted.`);
+      } else {
+        await api.delete(`/activities/${deleteTarget._id}`);
+        setRows((current) => current.filter((row) => row._id !== deleteTarget._id));
+        onNotify?.("Activity log deleted.");
+      }
+      setDeleteTarget(null);
+    } catch (e) {
+      const msg = e.response?.data?.error || "Could not delete activity logs.";
+      setError(msg);
+      onNotify?.(msg, "error");
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
   useEffect(() => {
     api
       .get("/activities")
@@ -1314,19 +1338,21 @@ export function ActivityModule({ api }) {
         subtitle="Successful library operations recorded by the server."
       />
       <Message error={error} />
+      {isMaster && rows.length > 0 && <div className="activity-master-actions"><button className="small-button activity-delete" onClick={() => setDeleteTarget("all")}>Clear all activity logs</button></div>}
       <div className="module-list">
         {rows.map((r) => (
           <article className="module-card activity-record" key={r._id}>
             <span className="stat-icon blue">
               <Activity size={17} />
             </span>
-            <div>
+            <div className="activity-record-info">
               <b>{r.description}</b>
               <small>
                 {r.user?.name || "User"} ·{" "}
                 {new Date(r.createdAt).toLocaleString("en-IN")}
               </small>
             </div>
+            {isMaster && <button className="small-button activity-delete" onClick={() => setDeleteTarget(r)}>Delete</button>}
           </article>
         ))}
       </div>
@@ -1335,6 +1361,16 @@ export function ActivityModule({ api }) {
           <b>No activity recorded yet</b>
         </div>
       )}
+      <ConfirmModal
+        open={!!deleteTarget}
+        title={deleteTarget === "all" ? "Clear activity logs" : "Delete activity log"}
+        message={deleteTarget === "all" ? "Permanently delete all activity log entries? This cannot be undone." : "Permanently delete this activity log entry? This cannot be undone."}
+        confirmText={deleteTarget === "all" ? "Clear all logs" : "Delete log"}
+        danger
+        busy={deleteBusy}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={removeActivity}
+      />
     </>
   );
 }

@@ -653,7 +653,7 @@ export default function App() {
         {page === "Reports" && session.user?.role === "admin" && (
           <ReportsModule api={api} />
         )}
-        {page === "Activity" && <ActivityModule api={api} />}
+        {page === "Activity" && <ActivityModule api={api} isMaster={session.user?.isMaster} onNotify={notify} />}
         {page === "Drive files" && (
           <>
             <div className="page-title">
